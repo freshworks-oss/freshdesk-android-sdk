@@ -17,6 +17,7 @@ Integrate Freshdesk messaging, knowledge base, and push notifications into your 
 - [SDK initialization](#sdk-initialization)
 - [Content configuration](#content-configuration)
 - [Opening the SDK UI](#opening-the-sdk-ui)
+- [Ticket forms](#ticket-forms)
 - [User properties and tickets](#user-properties-and-tickets)
 - [JWT authentication](#jwt-authentication)
 - [Push notifications](#push-notifications)
@@ -164,9 +165,10 @@ helpButton.setOnClickListener {
 
 - Call **`initialize` once per active SDK session** at app startup in `Application.onCreate()`.
 - Pass the **Application** instance or `applicationContext`, not an Activity.
-- Use the **callback** to know when the widget is loaded and ready. Do **not** call `openSupport`, `openTopic`, or `openKnowledgeBase` before the callback runs.
+- Use the **callback** to know when the widget is loaded and ready. Do **not** call `openSupport`, `openTopic`, `openKnowledgeBase`, `openTicketForm`, or `openArticle` before the callback runs.
 - Most APIs need an **active network** connection. Calls made offline are dropped (UI methods may show a no-network message).
 - Non-UI methods such as `setNotificationConfig`, `setPushRegistrationToken`, `setUserProperties`, and `setContentConfiguration` can be called after `initialize()` returns; they queue until the SDK is ready.
+- `setBotVariables` is **not** queued: a call made before the SDK is ready is dropped. Call it from the `initialize()` callback (or later), before `openSupport` / `openTopic`.
 - To **switch users**, call `resetUser()` first, then `initialize()` again with the new config.
 
 ### `SDKConfig` fields
@@ -355,7 +357,31 @@ FreshdeskSDK.openTopic(
 )
 ```
 
+#### Draft or send a message to a topic
+
+`messageToTopic` opens the SDK screen on a topic and places a message in it (the underlying widget call is `open`). By default, the text is only saved as a **draft** in the composer; it is **not sent** unless you pass `isDraft = false`.
+
+```kotlin
+// Save a draft (default)
+FreshdeskSDK.messageToTopic(context, topicName = "Order Support", message = "Where is my order?")
+
+// Send it
+FreshdeskSDK.messageToTopic(context, topicId = 12345L, message = "Where is my order?", isDraft = false)
+```
+
 **Tip:** Call `setTicketProperties()` before `openSupport()` or `openTopic()` to attach order IDs, product names, or other context for agents.
+
+### Knowledge base article
+
+Opens a single help article by its Freshdesk knowledge base article id (maps to `fdWidget.openArticle(...)` in the widget).
+
+```kotlin
+FreshdeskSDK.openArticle(context, articleId = "4374493")
+```
+
+Use an **Activity context**. The SDK launches the support WebView and navigates directly to the article.
+
+> When **JWT enforcement** is enabled on the widget, `openArticle` is a no-op (same restriction as `setUserProperties`). These APIs stay unavailable under enforcement — authenticating with JWT does not enable them.
 
 ### Dismiss SDK screens
 
@@ -363,6 +389,123 @@ Closes any open Freshdesk UI (for example before logout).
 
 ```kotlin
 FreshdeskSDK.dismissFreshdeskViews()
+```
+
+---
+
+## Ticket forms
+
+Control web ticket forms configured in your Freshdesk portal. Each API maps to a `fdWidget.ticket(...)` command in the embedded widget.
+
+**Requirements:**
+
+- Wait for the `initialize` callback before calling these methods.
+- Use an **Activity context** for methods that open UI (`openTicketForm`).
+- Active **network** is required.
+- Obtain **form ids** from **Admin → Ticket Forms** in your Freshdesk portal.
+- When **JWT enforcement** is enabled on the widget, ticket-form APIs are no-ops (same restriction as `setUserProperties`). Authenticating with JWT does not enable these APIs under enforcement.
+
+Customize ticket-form labels via **`ContentConfiguration.headers.ticketForm`** (see [Content configuration](#content-configuration)).
+
+### Open default ticket form
+
+Opens the portal’s default ticket submission form.
+
+```kotlin
+FreshdeskSDK.openTicketForm(context)
+```
+
+### Open ticket form by id
+
+Opens a specific ticket form configured in **Admin → Ticket Forms**.
+
+```kotlin
+FreshdeskSDK.openTicketForm(context, formId = "24243")
+```
+
+Use the **form id** from your Freshdesk portal.
+
+### Prefill ticket form
+
+Prefills field values before the user submits. The SDK merges `formId` into the payload automatically.
+
+```kotlin
+FreshdeskSDK.prefillTicketForm(
+    context = context,
+    formId = "24243",
+    fieldValues = mapOf(
+        "subject" to "Damaged order",
+        "description" to "I received a damaged product",
+        "priority" to 1,
+        "customFields" to mapOf(
+            "cf_reference_number" to 223,
+            "cf_checkbox" to true
+        )
+    )
+)
+```
+
+Standard keys include `subject`, `description`, `group`, `priority`, `product`, `status`, and `ticket_type`. Custom fields go under `customFields` with your `cf_*` field names.
+
+### Disable ticket form fields
+
+Makes specific fields read-only on the form. Use widget field names—for custom fields, prefix with `custom_fields.` (for example `custom_fields.cf_reference_number`).
+
+```kotlin
+FreshdeskSDK.disableTicketFormFields(
+    context = context,
+    formId = "24243",
+    fieldNames = listOf("subject", "priority", "custom_fields.cf_reference_number")
+)
+```
+
+### Hide ticket form fields
+
+Removes specific fields from the form. Use the same widget field naming as disable—for custom fields, prefix with `custom_fields.`.
+
+```kotlin
+FreshdeskSDK.hideTicketFormFields(
+    context = context,
+    formId = "24243",
+    fieldNames = listOf("description", "custom_fields.cf_parent")
+)
+```
+
+### Hide dropdown choices
+
+Hide specific options inside choice or dropdown fields. Pass option ids under the field key; nest custom-field choices under `custom_fields`.
+
+```kotlin
+FreshdeskSDK.hideTicketFormChoiceFields(
+    context = context,
+    formId = "24243",
+    choices = mapOf(
+        "priority" to listOf(2, 3),
+        "custom_fields" to mapOf(
+            "cf_dp" to listOf("Second Choice")
+        )
+    )
+)
+```
+
+The SDK merges `formId` into the payload automatically.
+
+### Clear ticket form
+
+Resets a form to its empty state.
+
+```kotlin
+FreshdeskSDK.clearTicketForm(context, formId = "24243")
+```
+
+### Typical flow
+
+Prefill, hide, or disable fields **before** opening the form so the user sees the configured state immediately:
+
+```kotlin
+FreshdeskSDK.prefillTicketForm(context, formId, fieldValues)
+FreshdeskSDK.hideTicketFormFields(context, formId, listOf("priority"))
+FreshdeskSDK.openTicketForm(context, formId)
 ```
 
 ---
@@ -409,6 +552,40 @@ FreshdeskSDK.openSupport(this)
 Properties are sent to Freshdesk only after the user **sends a message** in that session. Call again before each new support flow for fresh context.
 
 > Under JWT enforcement, use ticket fields in the JWT payload instead of `setTicketProperties`.
+
+### Set bot variables
+
+Passes variables to the conversations widget for **bot flow routing**. Bots can read these values to choose paths, personalize replies, or pre-fill context. Call before opening support or a topic when your bot depends on app context (order ID, product name, subscription tier, and so on).
+
+```kotlin
+FreshdeskSDK.setBotVariables(
+    mapOf(
+        "orderNumber" to "9090",
+        "orderName" to "Product Defect",
+        "customBotName" to "Mobile Bot"
+    )
+)
+FreshdeskSDK.openSupport(this)
+```
+
+**Value types:** Use primitives (`String`, `Int`, `Double`, `Boolean`, `Long`, `Float`, etc.) for top-level keys. For bot-specific property overrides, include a nested map under the reserved key `fd_override_bot_property`:
+
+```kotlin
+FreshdeskSDK.setBotVariables(
+    mapOf(
+        "order_number" to "43434",
+        "custom_bot_variable" to "Custom Value XYZ",
+        "fd_override_bot_property" to mapOf(
+            "topic_id" to mapOf(
+                "language" to "en",
+                "name" to "Alex"
+            )
+        )
+    )
+)
+```
+
+Each entry under `fd_override_bot_property` is a bot property name mapped to the override fields for that property (as in the example above). Property names must match those configured in your bot builder.
 
 ### Get current user
 
@@ -622,6 +799,14 @@ The SDK sends events via **`LocalBroadcastManager`**. Register a `BroadcastRecei
 | `SDKEventID.MESSAGE_RECEIVED` | Extras bundle | — | Message analytics |
 | `SDKEventID.DOWNLOAD_FILE` | Extras bundle | — | File download in chat |
 
+### Reading the current unread count
+
+Use `FreshdeskSDK.getUnreadCount()` to read the last known count synchronously, for example to draw the badge as soon as a screen appears. It returns `0` until the widget has reported a count since the app process started (or before the SDK is initialized), and is reset to `0` by `resetUser`. Listen for `SDKEventID.UNREAD_COUNT` (below) to stay up to date.
+
+```kotlin
+badge.count = FreshdeskSDK.getUnreadCount()
+```
+
 ### Unread count example
 
 ```kotlin
@@ -810,9 +995,19 @@ Call `resetUser()` before `initialize()` with a different user’s `SDKConfig`.
 | `setContentConfiguration(configuration?)` | Override or clear widget UI strings at runtime |
 | `openSupport(context)` | Open support home |
 | `openKnowledgeBase(context)` | Open FAQs |
+| `openArticle(context, articleId)` | Open a knowledge base article by id |
 | `openTopic(context, topicName, topicId)` | Open a topic |
+| `messageToTopic(context, topicName \| topicId, message, isDraft = true)` | Open a topic with a drafted (default) or sent message |
+| `openTicketForm(context)` | Open the default ticket form |
+| `openTicketForm(context, formId)` | Open a specific ticket form by id |
+| `prefillTicketForm(context, formId, fieldValues)` | Prefill ticket form fields |
+| `disableTicketFormFields(context, formId, fieldNames)` | Make ticket form fields read-only |
+| `hideTicketFormFields(context, formId, fieldNames)` | Hide ticket form fields |
+| `hideTicketFormChoiceFields(context, formId, choices)` | Hide dropdown/choice options on a ticket form |
+| `clearTicketForm(context, formId)` | Reset a ticket form |
 | `setUserProperties(map)` | Update user properties |
 | `setTicketProperties(map)` | Attach ticket context for next message |
+| `setBotVariables(map)` | Pass variables to bots for flow routing |
 | `getUser(onFailure?, userCallback)` | Get current `User` |
 | `authenticateAndUpdate(jwt)` | Authenticate or refresh JWT / properties |
 | `setPushRegistrationToken(token)` | Register FCM token |
@@ -842,6 +1037,8 @@ Call `resetUser()` before `initialize()` with a different user’s `SDKConfig`.
 | `openSupport` navigation broken | Use Activity context, not Application context |
 | Properties not updating | JWT enforced? Use JWT / `authenticateAndUpdate` instead of `setUserProperties` |
 | Ticket properties missing | User must send a message after `setTicketProperties` |
+| Ticket form / article APIs do nothing | JWT enforced? These APIs are no-ops when enforcement is on; ensure init callback completed and network is available |
+| Ticket form fields not prefilled | Call `prefillTicketForm` before `openTicketForm`; verify form id and field keys match your portal configuration |
 | Widget strings not changing | Use `contentConfiguration` or `setContentConfiguration`; check `debugMode` logs |
 | Push not received | FCM server key saved in portal, `google-services.json`, `setPushRegistrationToken`, `POST_NOTIFICATIONS` on API 33+ |
 | Widget stuck loading | Do not clear app storage during active session; check network and JWT state |
